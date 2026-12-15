@@ -43,10 +43,10 @@ fn strip_toml_quotes(val: &str) -> Option<&str> {
     }
 }
 
-/// Parses `Cargo.lock` and returns crates with multiple distinct versions (without spawning subprocesses).
-pub(crate) fn find_duplicate_crates(cwd: &Path) -> Vec<DuplicateCrate> {
+/// Parses `Cargo.lock` into the active versions for each crate, without spawning subprocesses.
+pub(crate) fn locked_versions(cwd: &Path) -> BTreeMap<String, Vec<String>> {
     let Ok(content) = fs::read_to_string(cwd.join("Cargo.lock")) else {
-        return Vec::new();
+        return BTreeMap::new();
     };
     let mut pkg_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut in_package = false;
@@ -88,15 +88,21 @@ pub(crate) fn find_duplicate_crates(cwd: &Path) -> Vec<DuplicateCrate> {
         pkg_versions.entry(n).or_default().push(v);
     }
 
-    let mut duplicates = Vec::new();
-    for (name, mut versions) in pkg_versions {
+    for versions in pkg_versions.values_mut() {
         versions.sort();
         versions.dedup();
-        if versions.len() > 1 {
-            duplicates.push(DuplicateCrate { name, versions });
-        }
     }
-    duplicates
+    pkg_versions
+}
+
+/// Parses `Cargo.lock` and returns crates with multiple distinct versions (without spawning subprocesses).
+pub(crate) fn find_duplicate_crates(cwd: &Path) -> Vec<DuplicateCrate> {
+    locked_versions(cwd)
+        .into_iter()
+        .filter_map(|(name, versions)| {
+            (versions.len() > 1).then_some(DuplicateCrate { name, versions })
+        })
+        .collect()
 }
 
 pub fn analyze_deps(cwd_opt: Option<&Path>) -> DepsReport {

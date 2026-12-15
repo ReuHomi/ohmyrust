@@ -3188,3 +3188,79 @@ fn waive_expires_active_expired_and_backward_compatible() {
         assert!(err.contains("YYYY-MM-DD"), "{err}");
     }
 }
+
+#[test]
+fn timings_history_skips_bad_rows_and_keeps_delta_before_limit() {
+    let dir = TempGuard(temp_dir("history"));
+    let timing = dir.0.join("target/cargo-timings");
+    fs::create_dir_all(&timing).expect("timing directory");
+    let run = |args: &[&str]| {
+        Command::new(ohmyrust_bin())
+            .current_dir(&dir.0)
+            .args(["timings", "--json"])
+            .args(args)
+            .output()
+            .expect("timings")
+    };
+    assert!(run(&["--trend"]).status.success());
+    for secs in [3, 5] {
+        fs::write(timing.join("cargo-timing.html"),format!(
+            r#"<td>Total time:</td><td>{secs}s</td> const UNIT_DATA = [{{"name":"app","duration":{secs}}}]"#
+        )).expect("fixture");
+        assert!(run(&["--record"]).status.success());
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.0.join(".ohmyrust/timings-history.jsonl"))
+            .expect("ledger");
+        writeln!(file, "not json").expect("corrupt row");
+    }
+    let trend = run(&["--trend", "--limit", "1"]);
+    let text = String::from_utf8(trend.stdout).expect("utf8");
+    assert!(text.contains("\"delta_secs\": 2"), "{text}");
+    assert!(text.contains("app"));
+    assert!(!run(&["--trend", "--record"]).status.success());
+}
+
+#[test]
+fn clean_analyze_reports_stale_dep_info_without_removing_files() {
+    let dir = TempGuard(temp_dir("analyze"));
+    let deps = dir.0.join("target/debug/deps");
+    fs::create_dir_all(&deps).expect("deps");
+    fs::write(
+        dir.0.join("Cargo.lock"),
+        "[[package]]\nname = \"demo-util\"\nversion = \"2.0.0\"\n",
+    )
+    .expect("lock");
+    for (hash, version) in [("abc", "1.0.0"), ("def", "2.0.0")] {
+        fs::write(
+            deps.join(format!("demo_util-{hash}.d")),
+            format!("out: /home/a/.cargo/registry/src/index/demo-util-{version}/src/lib.rs"),
+        )
+        .expect("dep info");
+        fs::write(deps.join(format!("libdemo_util-{hash}.rlib")), [0; 128]).expect("artifact");
+    }
+    let run = |args: &[&str]| {
+        Command::new(ohmyrust_bin())
+            .current_dir(&dir.0)
+            .args(["clean", "--analyze", "--json"])
+            .args(args)
+            .output()
+            .expect("analyze")
+    };
+    let output = run(&["--top", "1"]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    let stale_section = text
+        .split("\"stale_crates\": [")
+        .nth(1)
+        .unwrap_or_default()
+        .split("]\n")
+        .next()
+        .unwrap_or_default();
+    assert!(stale_section.contains("\"version\": \"1.0.0\""), "{text}");
+    assert!(!stale_section.contains("\"version\": \"2.0.0\""), "{text}");
+    assert!(text.contains("deps") && text.contains("top_artifacts"));
+    assert!(!run(&["--apply"]).status.success());
+    assert!(deps.join("libdemo_util-abc.rlib").exists());
+}
