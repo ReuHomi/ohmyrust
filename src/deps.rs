@@ -156,6 +156,22 @@ fn resolve_dependency<'a>(
     })
 }
 
+/// Parses `Cargo.lock` into the active versions for each crate, without spawning subprocesses.
+pub(crate) fn locked_versions(cwd: &Path) -> BTreeMap<String, Vec<String>> {
+    let Ok(content) = fs::read_to_string(cwd.join("Cargo.lock")) else {
+        return BTreeMap::new();
+    };
+    let mut pkg_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for pkg in parse_cargo_lock(&content) {
+        pkg_versions.entry(pkg.name).or_default().push(pkg.version);
+    }
+    for versions in pkg_versions.values_mut() {
+        versions.sort();
+        versions.dedup();
+    }
+    pkg_versions
+}
+
 /// Names of the root crates that (transitively) pull in `starts`.
 /// Walks reverse dependency edges with a visited set, so cycles
 /// terminate; a cycle with no root falls back to direct parents.

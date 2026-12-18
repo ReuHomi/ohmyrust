@@ -379,11 +379,20 @@ impl TimingsReport {
 }
 
 mod diff;
+mod history;
 
 const USAGE: &str = "Usage: ohmyrust timings [--cwd <dir>] [--run] [--top <N>] [--threshold-secs <S>] [--json]
-       ohmyrust timings --diff <base.html> <head.html> [--max-regression-pct <N>] [--cwd <dir>] [--json]";
+       ohmyrust timings --diff <base.html> <head.html> [--max-regression-pct <N>] [--cwd <dir>] [--json]
+       ohmyrust timings --record [--cwd <dir>] [--json]
+       ohmyrust timings --trend [--limit <N>] [--cwd <dir>] [--json]";
 
 pub fn run_cli(args: &[String]) -> i32 {
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--record" | "--trend"))
+    {
+        return crate::cli::case_command_output(args, USAGE, history::run);
+    }
     if args
         .iter()
         .any(|arg| arg == "--diff" || arg.starts_with("--max-regression-pct"))

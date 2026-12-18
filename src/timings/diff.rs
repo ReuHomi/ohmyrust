@@ -21,7 +21,7 @@ fn total_secs(html: &str) -> Option<f64> {
     (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
 }
 
-fn read_report(path: &Path) -> Result<(f64, BTreeMap<String, f64>), String> {
+pub(super) fn read_report(path: &Path) -> Result<(f64, BTreeMap<String, f64>), String> {
     let html = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     total_secs(&html)
         .zip(crate_totals(&html, StrictMode::Strict))

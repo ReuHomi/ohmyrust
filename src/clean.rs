@@ -401,9 +401,15 @@ impl CleanReport {
     }
 }
 
-const USAGE: &str = "Usage: ohmyrust clean [--cwd <dir>] [--min-mb <n>] [--older-than <days>] [--doc] [--release] [--all-targets] [--dry-run|--apply] [--json]";
+mod analyze;
+
+const USAGE: &str = "Usage: ohmyrust clean [--cwd <dir>] [--min-mb <n>] [--older-than <days>] [--doc] [--release] [--all-targets] [--dry-run|--apply] [--json]
+       ohmyrust clean --analyze [--cwd <dir>] [--top <N>] [--json]";
 
 pub fn run_cli(args: &[String]) -> i32 {
+    if args.iter().any(|arg| arg == "--analyze") {
+        return crate::cli::case_command_output(args, USAGE, analyze::run);
+    }
     let mut opts = CleanOptions::default();
     let mut mode = OutputMode::Human;
     let mut cur = ArgCursor::new(args);
