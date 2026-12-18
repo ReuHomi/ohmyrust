@@ -57,9 +57,35 @@ pub struct TimingsReport {
     pub note: Option<String>,
 }
 
-fn find_latest_timing_html(cwd: &Path) -> Option<PathBuf> {
-    let dir = cwd.join("target").join("cargo-timings");
-    let entries = fs::read_dir(&dir).ok()?;
+fn cargo_timing_dir(cwd: &Path) -> PathBuf {
+    // Cargo resolves workspace roots, environment overrides and .cargo/config.toml.
+    // Metadata is offline and does not build the project. Keep inspection useful
+    // for saved reports when Cargo or a valid manifest is unavailable.
+    let options = [
+        "metadata",
+        "--format-version",
+        "1",
+        "--no-deps",
+        "--offline",
+    ];
+    let target_dir = run_command_with_timeout("cargo", &options, Some(cwd), Duration::from_secs(5))
+        .ok()
+        .filter(|result| result.exit_code == 0)
+        .and_then(|result| parse_json(&result.stdout).ok())
+        .and_then(|metadata| {
+            metadata
+                .as_object()?
+                .get("target_directory")?
+                .as_str()
+                .map(PathBuf::from)
+        });
+    target_dir
+        .unwrap_or_else(|| cwd.join("target"))
+        .join("cargo-timings")
+}
+
+fn find_latest_timing_html(dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -266,17 +292,18 @@ pub fn analyze_timings_with_options(
         }
     }
 
-    let Some(report_path) = find_latest_timing_html(&cwd) else {
+    let timing_dir = cargo_timing_dir(&cwd);
+    let Some(report_path) = find_latest_timing_html(&timing_dir) else {
         return TimingsReport {
             status: "ok".to_owned(),
             exit_code: 0,
             cwd,
             report_path: None,
             slowest_crates: Vec::new(),
-            note: Some(
-                "No timing report found in target/cargo-timings/. Run `ohmyrust timings --run` to generate one."
-                    .to_owned(),
-            ),
+            note: Some(format!(
+                "No timing report found in {}. Run `ohmyrust timings --run` to generate one.",
+                timing_dir.display()
+            )),
         };
     };
 

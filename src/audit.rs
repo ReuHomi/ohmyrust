@@ -10,6 +10,7 @@ use crate::audit_async::AsyncFunctions;
 use crate::audit_cargo::{
     audit_cargo_tomls, has_unbounded_channel, is_waived, load_waivers_with_findings,
 };
+use crate::audit_ignore::{is_excluded, merge_excludes};
 use crate::audit_rules::{
     collect_attribute_span, collect_multiline_span, has_box_dyn_error_pub_api, has_raw_bool_param,
     has_safety_doc_heading, has_unsafe_item, is_pub_unsafe_fn, is_silent_error_drop,
@@ -114,17 +115,6 @@ pub struct AuditReport {
     pub findings_by_scope: BTreeMap<String, usize>,
     pub density_per_kloc: f64,
     pub findings: Vec<Finding>,
-}
-
-fn is_excluded(rel_path: &str, prefixes: &[String]) -> bool {
-    if prefixes.is_empty() {
-        return false;
-    }
-    prefixes.iter().any(|raw| {
-        let p = raw.replace('\\', "/");
-        let p = p.trim_matches('/');
-        !p.is_empty() && (rel_path == p || rel_path.starts_with(&format!("{p}/")))
-    })
 }
 
 pub(crate) fn collect_files(
@@ -617,6 +607,7 @@ fn audit_lines(lines: &[&str], rel_path: &str) -> (Vec<Finding>, usize) {
 
 pub fn run_audit(opts: &AuditOptions) -> AuditReport {
     let cwd = resolve_cwd(Some(&opts.cwd));
+    let exclude = merge_excludes(&opts.exclude, &cwd);
     let changed_filter = if opts.changed_only {
         collect_changed_rel_paths(&cwd)
     } else {
@@ -629,7 +620,7 @@ pub fn run_audit(opts: &AuditOptions) -> AuditReport {
         ".rs",
         MatchKind::Suffix,
         &cwd,
-        &opts.exclude,
+        &exclude,
         &mut rs_files,
     );
     if let Some(ref changed) = changed_filter {
@@ -639,7 +630,7 @@ pub fn run_audit(opts: &AuditOptions) -> AuditReport {
         });
     }
 
-    let mut raw_findings = audit_cargo_tomls(&cwd, &opts.exclude);
+    let mut raw_findings = audit_cargo_tomls(&cwd, &exclude);
     if let Some(ref changed) = changed_filter {
         raw_findings.retain(|f| changed.iter().any(|c| c == &f.file));
     }

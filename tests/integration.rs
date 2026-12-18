@@ -373,7 +373,7 @@ mod tests {
     });
 
     assert_eq!(report.exit_code, 2);
-    assert_eq!(RULES.len(), 26);
+    assert_eq!(RULES.len(), 29);
 
     let rules_hit: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
     for expected in [
@@ -3187,6 +3187,376 @@ fn waive_expires_active_expired_and_backward_compatible() {
         .expect_err("reject invalid expires");
         assert!(err.contains("YYYY-MM-DD"), "{err}");
     }
+}
+
+#[test]
+fn timings_cli_reads_reports_from_cargos_configured_target_directory() {
+    for env_target in [true, false] {
+        let dir = TempGuard(temp_dir("timings-custom-target"));
+        fs::create_dir(dir.0.join("src")).expect("create source directory");
+        fs::write(dir.0.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n")
+            .expect("write test crate");
+        fs::write(
+            dir.0.join("Cargo.toml"),
+            "[package]\nname = \"timings-custom-target\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write manifest");
+        if !env_target {
+            fs::create_dir(dir.0.join(".cargo")).expect("create Cargo config directory");
+            fs::write(
+                dir.0.join(".cargo/config.toml"),
+                "[build]\ntarget-dir = \"custom output\"\n",
+            )
+            .expect("write Cargo config");
+        }
+        for build in [true, false] {
+            let mut command = Command::new(ohmyrust_bin());
+            command
+                .args(["timings", "--json", "--cwd"])
+                .arg(&dir.0)
+                .env_remove("CARGO_BUILD_TARGET_DIR")
+                .env_remove("CARGO_TARGET_DIR");
+            if env_target {
+                command.env("CARGO_TARGET_DIR", dir.0.join("custom output"));
+            }
+            if build {
+                command.arg("--run");
+            }
+            let out = command.output().expect("run timings");
+            assert!(out.status.success(), "{out:?}");
+            let text = String::from_utf8(out.stdout).expect("timings JSON");
+            assert!(
+                dir.0
+                    .join("custom output/cargo-timings/cargo-timing.html")
+                    .is_file()
+                    && text.contains("custom output")
+                    && text.contains("timings-custom-target")
+                    && !text.contains("\"report_path\":null"),
+                "timings did not find Cargo's report: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn audit_workspace_msrv_dep_duplication_and_heavy_default_features() {
+    let tmp = TempGuard(temp_dir("audit-workspace-cargo-rules"));
+    let root = &tmp.0;
+    fs::create_dir_all(root.join("crates/alpha/src")).expect("mkdir alpha");
+    fs::create_dir_all(root.join("crates/beta/src")).expect("mkdir beta");
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"[workspace]
+members = ["crates/alpha", "crates/beta"]
+resolver = "3"
+
+[workspace.package]
+rust-version = "1.88"
+
+[workspace.dependencies]
+serde = "1.0"
+"#,
+    )
+    .expect("write root Cargo.toml");
+
+    fs::write(
+        root.join("crates/alpha/Cargo.toml"),
+        r#"[package]
+name = "alpha"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.80"
+
+[dependencies]
+serde = "1.0.200"
+thiserror = "1.0"
+reqwest = "0.12"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+"#,
+    )
+    .expect("write alpha Cargo.toml");
+    fs::write(root.join("crates/alpha/src/lib.rs"), "pub fn a() {}\n").expect("write alpha lib");
+
+    fs::write(
+        root.join("crates/beta/Cargo.toml"),
+        r#"[package]
+name = "beta"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = "2.0"
+aws-sdk-s3 = "1.0"
+"#,
+    )
+    .expect("write beta Cargo.toml");
+    fs::write(root.join("crates/beta/src/lib.rs"), "pub fn b() {}\n").expect("write beta lib");
+
+    let report = run_audit(&AuditOptions {
+        cwd: root.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    let rules: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(rules.contains(&"WORKSPACE_MSRV_DRIFT"), "{rules:?}");
+    assert_eq!(
+        rules
+            .iter()
+            .filter(|r| **r == "WORKSPACE_DEP_DUPLICATION")
+            .count(),
+        2,
+        "expected workspace-dep duplication (serde) + cross-member conflict (thiserror): {rules:?}"
+    );
+    assert_eq!(
+        rules
+            .iter()
+            .filter(|r| **r == "HEAVY_DEFAULT_FEATURES")
+            .count(),
+        2,
+        "expected reqwest + aws-sdk-s3 (chrono disables default-features): {rules:?}"
+    );
+
+    // Waiver support for the new rules.
+    fs::create_dir_all(root.join(".ohmyrust")).expect("mkdir .ohmyrust");
+    fs::write(
+        root.join(".ohmyrust/project.json"),
+        "{\"waivers\":[{\"rule\":\"WORKSPACE_MSRV_DRIFT\",\"reason\":\"Alpha intentionally supports older toolchain\"}]}\n",
+    )
+    .expect("write waiver");
+    let waived = run_audit(&AuditOptions {
+        cwd: root.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(
+        !waived
+            .findings
+            .iter()
+            .any(|f| f.rule == "WORKSPACE_MSRV_DRIFT"),
+        "{:?}",
+        waived.findings
+    );
+
+    // Single-crate repositories without [workspace] must never trigger workspace-only rules.
+    let single = TempGuard(temp_dir("audit-single-crate-no-ws"));
+    fs::create_dir_all(single.0.join("src")).expect("mkdir single src");
+    fs::write(
+        single.0.join("Cargo.toml"),
+        r#"[package]
+name = "solo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.80"
+
+[dependencies]
+serde = "1.0"
+"#,
+    )
+    .expect("write solo Cargo.toml");
+    fs::write(single.0.join("src/lib.rs"), "pub fn solo() {}\n").expect("write solo lib");
+    let solo_report = run_audit(&AuditOptions {
+        cwd: single.0.clone(),
+        strict: StrictMode::Normal,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(
+        !solo_report
+            .findings
+            .iter()
+            .any(|f| f.rule == "WORKSPACE_MSRV_DRIFT" || f.rule == "WORKSPACE_DEP_DUPLICATION"),
+        "{:?}",
+        solo_report.findings
+    );
+}
+
+#[test]
+fn audit_ohmyrustignore_filters_and_combines_with_exclude() {
+    let tmp = TempGuard(temp_dir("ohmyrustignore"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::create_dir_all(tmp.0.join("generated")).expect("mkdir generated");
+    fs::create_dir_all(tmp.0.join("vendor")).expect("mkdir vendor");
+
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"ignore-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/lib.rs"),
+        "pub fn active() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write src/lib.rs");
+    fs::write(
+        tmp.0.join("generated/gen.rs"),
+        "pub fn gen() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write generated/gen.rs");
+    fs::write(
+        tmp.0.join("src/gen.rs"),
+        "pub fn single() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write src/gen.rs");
+    fs::write(
+        tmp.0.join("generated/Cargo.toml"),
+        "[package]\nname = \"gen\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = \"*\"\n",
+    )
+    .expect("write generated/Cargo.toml");
+    fs::write(
+        tmp.0.join("vendor/dep.rs"),
+        "pub fn dep() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write vendor/dep.rs");
+
+    // Without .ohmyrustignore, all three directories are scanned.
+    let baseline = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(baseline.findings.iter().any(|f| f.file == "src/lib.rs"));
+    assert!(
+        baseline
+            .findings
+            .iter()
+            .any(|f| f.file == "generated/gen.rs")
+    );
+    assert!(
+        baseline
+            .findings
+            .iter()
+            .any(|f| f.file == "generated/Cargo.toml")
+    );
+    assert!(baseline.findings.iter().any(|f| f.file == "vendor/dep.rs"));
+    assert!(baseline.findings.iter().any(|f| f.file == "src/gen.rs"));
+
+    // With .ohmyrustignore (including comments, blanks, ./ prefix, trailing slash, and ignored unsafe entries).
+    fs::write(
+        tmp.0.join(".ohmyrustignore"),
+        "\n# Exclude generated code\n   ./generated/  \n\nsrc/gen.rs\n../src\n/src\n",
+    )
+    .expect("write .ohmyrustignore");
+
+    let ignore_only = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(
+        !ignore_only
+            .findings
+            .iter()
+            .any(|f| f.file.starts_with("generated/")),
+        "generated/ should be excluded by .ohmyrustignore: {:?}",
+        ignore_only.findings
+    );
+    assert!(ignore_only.findings.iter().any(|f| f.file == "src/lib.rs"));
+    assert!(
+        !ignore_only.findings.iter().any(|f| f.file == "src/gen.rs"),
+        "single file src/gen.rs should be excluded: {:?}",
+        ignore_only.findings
+    );
+    assert!(
+        ignore_only
+            .findings
+            .iter()
+            .any(|f| f.file == "vendor/dep.rs")
+    );
+
+    // Combining .ohmyrustignore (generated) and --exclude (vendor) excludes both while keeping src/.
+    let combined = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: vec!["vendor".to_owned()],
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(
+        !combined
+            .findings
+            .iter()
+            .any(|f| f.file.starts_with("generated/"))
+    );
+    assert!(
+        !combined
+            .findings
+            .iter()
+            .any(|f| f.file.starts_with("vendor/"))
+    );
+    assert!(combined.findings.iter().any(|f| f.file == "src/lib.rs"));
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_ohmyrustignore_ignores_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempGuard(temp_dir("ohmyrustignore-symlink"));
+    let outside = TempGuard(temp_dir("ohmyrustignore-outside"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"sym-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/lib.rs"),
+        "pub fn active() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write src/lib.rs");
+
+    let target = outside.0.join("ignore");
+    fs::write(&target, "src\n").expect("write outside ignore");
+    symlink(&target, tmp.0.join(".ohmyrustignore")).expect("symlink .ohmyrustignore");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(
+        report.findings.iter().any(|f| f.file == "src/lib.rs"),
+        "symlinked .ohmyrustignore must be ignored"
+    );
+}
+
+#[test]
+fn audit_ohmyrustignore_directory_is_ignored() {
+    let tmp = TempGuard(temp_dir("ohmyrustignore-dir"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::create_dir_all(tmp.0.join(".ohmyrustignore")).expect("mkdir .ohmyrustignore");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"dir-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/lib.rs"),
+        "pub fn active() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write src/lib.rs");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(report.findings.iter().any(|f| f.file == "src/lib.rs"));
 }
 
 #[test]

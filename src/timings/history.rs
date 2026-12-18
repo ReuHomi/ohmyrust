@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{diff, find_latest_timing_html};
+use super::{cargo_timing_dir, diff, find_latest_timing_html};
 use crate::cli::{ArgCursor, required_value};
 use crate::fs_util::{resolve_cwd, run_command_with_timeout};
 use crate::json::{JsonValue, parse_json};
@@ -78,7 +78,8 @@ fn history_path(cwd: &Path) -> Result<PathBuf, String> {
 }
 
 fn record(cwd: &Path) -> Result<(Record, String), String> {
-    let report_path = find_latest_timing_html(cwd)
+    let timing_dir = cargo_timing_dir(cwd);
+    let report_path = find_latest_timing_html(&timing_dir)
         .ok_or("No Cargo timing report found. Run `ohmyrust timings --run` first.")?;
     let (total_secs, top_crates) = diff::read_report(&report_path)?;
     let commit = run_command_with_timeout(
