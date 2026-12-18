@@ -3376,3 +3376,185 @@ serde = "1.0"
         solo_report.findings
     );
 }
+
+#[test]
+fn audit_ohmyrustignore_filters_and_combines_with_exclude() {
+    let tmp = TempGuard(temp_dir("ohmyrustignore"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::create_dir_all(tmp.0.join("generated")).expect("mkdir generated");
+    fs::create_dir_all(tmp.0.join("vendor")).expect("mkdir vendor");
+
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"ignore-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/lib.rs"),
+        "pub fn active() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write src/lib.rs");
+    fs::write(
+        tmp.0.join("generated/gen.rs"),
+        "pub fn gen() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write generated/gen.rs");
+    fs::write(
+        tmp.0.join("src/gen.rs"),
+        "pub fn single() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write src/gen.rs");
+    fs::write(
+        tmp.0.join("generated/Cargo.toml"),
+        "[package]\nname = \"gen\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = \"*\"\n",
+    )
+    .expect("write generated/Cargo.toml");
+    fs::write(
+        tmp.0.join("vendor/dep.rs"),
+        "pub fn dep() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write vendor/dep.rs");
+
+    // Without .ohmyrustignore, all three directories are scanned.
+    let baseline = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(baseline.findings.iter().any(|f| f.file == "src/lib.rs"));
+    assert!(
+        baseline
+            .findings
+            .iter()
+            .any(|f| f.file == "generated/gen.rs")
+    );
+    assert!(
+        baseline
+            .findings
+            .iter()
+            .any(|f| f.file == "generated/Cargo.toml")
+    );
+    assert!(baseline.findings.iter().any(|f| f.file == "vendor/dep.rs"));
+    assert!(baseline.findings.iter().any(|f| f.file == "src/gen.rs"));
+
+    // With .ohmyrustignore (including comments, blanks, ./ prefix, trailing slash, and ignored unsafe entries).
+    fs::write(
+        tmp.0.join(".ohmyrustignore"),
+        "\n# Exclude generated code\n   ./generated/  \n\nsrc/gen.rs\n../src\n/src\n",
+    )
+    .expect("write .ohmyrustignore");
+
+    let ignore_only = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(
+        !ignore_only
+            .findings
+            .iter()
+            .any(|f| f.file.starts_with("generated/")),
+        "generated/ should be excluded by .ohmyrustignore: {:?}",
+        ignore_only.findings
+    );
+    assert!(ignore_only.findings.iter().any(|f| f.file == "src/lib.rs"));
+    assert!(
+        !ignore_only.findings.iter().any(|f| f.file == "src/gen.rs"),
+        "single file src/gen.rs should be excluded: {:?}",
+        ignore_only.findings
+    );
+    assert!(
+        ignore_only
+            .findings
+            .iter()
+            .any(|f| f.file == "vendor/dep.rs")
+    );
+
+    // Combining .ohmyrustignore (generated) and --exclude (vendor) excludes both while keeping src/.
+    let combined = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: vec!["vendor".to_owned()],
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(
+        !combined
+            .findings
+            .iter()
+            .any(|f| f.file.starts_with("generated/"))
+    );
+    assert!(
+        !combined
+            .findings
+            .iter()
+            .any(|f| f.file.starts_with("vendor/"))
+    );
+    assert!(combined.findings.iter().any(|f| f.file == "src/lib.rs"));
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_ohmyrustignore_ignores_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempGuard(temp_dir("ohmyrustignore-symlink"));
+    let outside = TempGuard(temp_dir("ohmyrustignore-outside"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"sym-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/lib.rs"),
+        "pub fn active() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write src/lib.rs");
+
+    let target = outside.0.join("ignore");
+    fs::write(&target, "src\n").expect("write outside ignore");
+    symlink(&target, tmp.0.join(".ohmyrustignore")).expect("symlink .ohmyrustignore");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(
+        report.findings.iter().any(|f| f.file == "src/lib.rs"),
+        "symlinked .ohmyrustignore must be ignored"
+    );
+}
+
+#[test]
+fn audit_ohmyrustignore_directory_is_ignored() {
+    let tmp = TempGuard(temp_dir("ohmyrustignore-dir"));
+    fs::create_dir_all(tmp.0.join("src")).expect("mkdir src");
+    fs::create_dir_all(tmp.0.join(".ohmyrustignore")).expect("mkdir .ohmyrustignore");
+    fs::write(
+        tmp.0.join("Cargo.toml"),
+        "[package]\nname = \"dir-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        tmp.0.join("src/lib.rs"),
+        "pub fn active() { let _ = Some(1).unwrap(); }\n",
+    )
+    .expect("write src/lib.rs");
+
+    let report = run_audit(&AuditOptions {
+        cwd: tmp.0.clone(),
+        strict: StrictMode::Strict,
+        exclude: Vec::new(),
+        rules_filter: Vec::new(),
+        changed_only: false,
+    });
+    assert!(report.findings.iter().any(|f| f.file == "src/lib.rs"));
+}

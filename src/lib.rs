@@ -4,6 +4,7 @@ mod audit_anti_cheat;
 mod audit_async;
 mod audit_cargo;
 pub mod audit_cli;
+mod audit_ignore;
 mod audit_rules;
 pub mod audit_scope;
 pub mod audit_strip;
