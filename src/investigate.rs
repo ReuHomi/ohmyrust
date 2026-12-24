@@ -141,9 +141,15 @@ pub(crate) fn save_json(cwd: &Path, rel: &str, value: &JsonValue) -> Result<(), 
     atomic_write(&path, body.as_bytes()).map_err(|e| format!("Cannot write {rel}: {e}"))
 }
 
-fn case_id(rule: &str, file: &str, line: &str) -> String {
+fn case_id(rule: &str, file: &str, line: &str, scope: Scope) -> String {
     // Trim indentation and trailing whitespace, but preserve whitespace inside literals.
-    fnv1a_64_hex(format!("{rule}|{file}|{}", line.trim()).as_bytes())
+    let key = format!("{rule}|{file}|{}", line.trim());
+    // Add the scope only where it differs from the path scope, so that all other IDs stay stable.
+    if scope == classify_path(file) {
+        fnv1a_64_hex(key.as_bytes())
+    } else {
+        fnv1a_64_hex(format!("{}|{key}", scope.as_str()).as_bytes())
+    }
 }
 
 fn excerpt(line: &str) -> String {
@@ -250,9 +256,7 @@ impl Case {
 fn collect_cases(opts: &InvestigationOptions, audit: &AuditReport) -> Result<Vec<Case>, String> {
     let mut by_file: BTreeMap<&str, Vec<_>> = BTreeMap::new();
     for f in &audit.findings {
-        if matches!(opts.scope, ScopeFilter::Production)
-            && classify_path(&f.file).is_non_production()
-        {
+        if matches!(opts.scope, ScopeFilter::Production) && f.scope.is_non_production() {
             continue;
         }
         if opts.rule.as_ref().is_some_and(|r| r != &f.rule) {
@@ -283,7 +287,7 @@ fn collect_cases(opts: &InvestigationOptions, audit: &AuditReport) -> Result<Vec
                         file, f.line
                     )
                 })?;
-            let id = case_id(&f.rule, file, lines[idx]);
+            let id = case_id(&f.rule, file, lines[idx], f.scope);
             if opts.finding.as_ref().is_some_and(|wanted| wanted != &id) {
                 continue;
             }
@@ -302,11 +306,11 @@ fn collect_cases(opts: &InvestigationOptions, audit: &AuditReport) -> Result<Vec
                 } else {
                     f.message.clone()
                 },
-                scope: classify_path(file),
+                scope: f.scope,
                 source_hash: source_hash.clone(),
                 evidence: Vec::new(),
             });
-            if case.rule != f.rule || case.file != file {
+            if case.rule != f.rule || case.file != file || case.scope != f.scope {
                 return Err(format!(
                     "Ambiguous case ID {}; cannot group different findings",
                     case.id
