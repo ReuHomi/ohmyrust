@@ -57,7 +57,9 @@ fn as_count(value: &JsonValue) -> Option<usize> {
 
 fn load_saved_case(cwd: &Path, id: &str) -> Result<SavedCase, String> {
     let missing = || {
-        format!("No saved snapshot for {id}; run investigate --finding {id} --save before editing")
+        format!(
+            "No saved snapshot for {id}; run investigate --finding {id} --scope all --save before editing"
+        )
     };
     let path = owned_path(cwd, CASES_PATH)?;
     if !path.exists() {

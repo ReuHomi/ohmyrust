@@ -219,6 +219,23 @@ fn verify_clears_a_production_case_while_an_identical_test_line_remains() {
 }
 
 #[test]
+fn missing_snapshot_hint_works_for_in_file_test_cases() {
+    let project = in_file_test_project();
+    let (_, prescribed) = project.call("prescribe", &["--scope", "test"]);
+    let id = string(one(&prescribed, "cases"), "case_id");
+    let (code, missing) = project.call("improve", &["--case", id, "--verify"]);
+    assert_eq!(code, 2);
+    let hint = format!("investigate --finding {id} --scope all --save");
+    assert!(string(&missing, "error").contains(&hint), "{missing:?}");
+    let (code, saved) = project.call(
+        "investigate",
+        &["--finding", id, "--scope", "all", "--save"],
+    );
+    assert_eq!(code, 0, "{saved:?}");
+    assert_eq!(string(one(&saved, "cases"), "case_id"), id);
+}
+
+#[test]
 fn mcp_and_cli_report_the_same_in_file_scopes() {
     let project = in_file_test_project();
     let cwd = JsonValue::String(project.0.to_string_lossy().into_owned()).to_compact_string();
