@@ -159,6 +159,7 @@ fn resolve_dependency<'a>(
 /// Directories that Cargo uses for the project in `cwd`.
 #[derive(Debug)]
 pub(crate) struct CargoPaths {
+    pub(crate) workspace_root: PathBuf,
     pub(crate) target_directory: PathBuf,
 }
 
@@ -178,12 +179,15 @@ pub(crate) fn cargo_paths(cwd: &Path) -> CargoPaths {
         .filter(|result| result.exit_code == 0)
         .and_then(|result| parse_json(&result.stdout).ok())
         .and_then(|metadata| {
-            let target = metadata.as_object()?.get("target_directory")?.as_str()?;
+            let fields = metadata.as_object()?;
+            let path = |key| fields.get(key)?.as_str().map(PathBuf::from);
             Some(CargoPaths {
-                target_directory: PathBuf::from(target),
+                workspace_root: path("workspace_root")?,
+                target_directory: path("target_directory")?,
             })
         })
         .unwrap_or_else(|| CargoPaths {
+            workspace_root: cwd.to_path_buf(),
             target_directory: cwd.join("target"),
         })
 }
