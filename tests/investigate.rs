@@ -236,6 +236,31 @@ fn missing_snapshot_hint_works_for_in_file_test_cases() {
 }
 
 #[test]
+fn stale_and_invalid_snapshot_hints_include_test_cases() {
+    let project = in_file_test_project();
+    let (_, prescribed) = project.call("prescribe", &["--scope", "test"]);
+    let id = string(one(&prescribed, "cases"), "case_id");
+    project.call("investigate", &["--scope", "all", "--save"]);
+    let source = fs::read_to_string(project.0.join("src/lib.rs")).unwrap();
+    project.write("src/lib.rs", &format!("{source}// shift\n"));
+    let (_, stale) = project.call("improve", &["--case", id, "--apply"]);
+    let saved = fs::read_to_string(project.0.join(".ohmyrust/cases.json")).unwrap();
+    project.write(
+        ".ohmyrust/cases.json",
+        &saved.replace("source_hash", "unknown"),
+    );
+    let (_, invalid) = project.call("improve", &["--case", id, "--verify"]);
+    for (error, kind) in [(stale, "Stale case"), (invalid, "Invalid saved case")] {
+        let message = string(&error, "error");
+        assert!(message.contains(kind), "{message}");
+        assert!(
+            message.contains("investigate --scope all --save"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn verify_rejects_snapshots_with_older_case_ids() {
     let project = Project::new();
     let test_module = "#[cfg(test)]\nmod tests {\n    #[allow(dead_code)]\n    fn a() {}\n    #[allow(dead_code)]\n    fn b() {}\n}\n";

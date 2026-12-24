@@ -72,7 +72,7 @@ fn load_saved_case(cwd: &Path, id: &str) -> Result<SavedCase, String> {
                 .to_owned(),
         );
     }
-    let invalid = || format!("Invalid saved case {id}; rerun investigate --save");
+    let invalid = || format!("Invalid saved case {id}; rerun investigate --scope all --save");
     let cases = get(&store, "cases")
         .and_then(JsonValue::as_array)
         .ok_or_else(invalid)?;
@@ -412,7 +412,7 @@ fn plan(cwd: &Path, opts: &ImproveOptions) -> Result<(JsonValue, String, i32), S
 fn apply(cwd: &Path, id: &str, saved: &SavedCase) -> Result<(Prescription, AuditReport), String> {
     let stale = || {
         format!(
-            "Stale case {id}: source or lockfile changed; rerun investigate --save and review the plan"
+            "Stale case {id}: source or lockfile changed; rerun investigate --scope all --save and review the plan"
         )
     };
     let current = read_target(cwd, &saved.file)?.ok_or_else(stale)?;
