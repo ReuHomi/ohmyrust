@@ -8,8 +8,8 @@ use crate::fix::pin_git_line_at_revision;
 use crate::fs_util::{atomic_write, resolve_cwd};
 use crate::gate::{GateOptions, run_gate_with_defaults};
 use crate::investigate::{
-    CASES_PATH, Case, InvestigationOptions, SCHEMA, ScopeFilter, audit_summary, audit_workspace,
-    get, owned_path, read_json, run_investigate, save_json, text, workspace_lock,
+    CASES_PATH, CASES_SCHEMA, Case, InvestigationOptions, SCHEMA, ScopeFilter, audit_summary,
+    audit_workspace, get, owned_path, read_json, run_investigate, save_json, text, workspace_lock,
 };
 use crate::json::JsonValue;
 use crate::prescribe::{ApplyMode, Prescription, deterministic_prescription};
@@ -66,8 +66,11 @@ fn load_saved_case(cwd: &Path, id: &str) -> Result<SavedCase, String> {
         return Err(missing());
     }
     let store = read_json(&path)?;
-    if get(&store, "schema_version") != Some(&SCHEMA) {
-        return Err("Unsupported cases.json schema; rerun investigate --save".to_owned());
+    if get(&store, "schema_version") != Some(&CASES_SCHEMA) {
+        return Err(
+            "Unsupported cases.json schema; rerun investigate --scope all --save before editing"
+                .to_owned(),
+        );
     }
     let invalid = || format!("Invalid saved case {id}; rerun investigate --save");
     let cases = get(&store, "cases")

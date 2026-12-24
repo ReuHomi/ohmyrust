@@ -236,6 +236,34 @@ fn missing_snapshot_hint_works_for_in_file_test_cases() {
 }
 
 #[test]
+fn verify_rejects_snapshots_with_older_case_ids() {
+    let project = Project::new();
+    let test_module = "#[cfg(test)]\nmod tests {\n    #[allow(dead_code)]\n    fn a() {}\n    #[allow(dead_code)]\n    fn b() {}\n}\n";
+    project.write("src/lib.rs", test_module);
+    let case = from_rule(
+        &project,
+        "ALLOW_WITHOUT_REASON",
+        &["--scope", "all", "--save"],
+    );
+    // Simulate a v0.5.0 snapshot: report schema 1 and a case ID without the scope.
+    let old_id = "4927fa5ffcab0dc2";
+    let saved = fs::read_to_string(project.0.join(".ohmyrust/cases.json")).unwrap();
+    let old = saved
+        .replace(string(&case, "case_id"), old_id)
+        .replace("\"schema_version\": 2", "\"schema_version\": 1");
+    assert_ne!(old, saved);
+    project.write(".ohmyrust/cases.json", &old);
+    // One of the two findings stays, so verification must not report success.
+    project.write(
+        "src/lib.rs",
+        &test_module.replacen("    #[allow(dead_code)]\n", "", 1),
+    );
+    let (code, error) = project.call("improve", &["--case", old_id, "--verify"]);
+    assert_eq!(code, 2, "{error:?}");
+    assert!(string(&error, "error").contains("Unsupported cases.json schema"));
+}
+
+#[test]
 fn mcp_and_cli_report_the_same_in_file_scopes() {
     let project = in_file_test_project();
     let cwd = JsonValue::String(project.0.to_string_lossy().into_owned()).to_compact_string();
@@ -460,7 +488,7 @@ fn investigate_save_supports_custom_output_and_rejects_traversal() {
 
     let (code, report) = project.call("investigate", &["--save", "--output", "custom/cases.json"]);
     assert_eq!(code, 0);
-    assert_eq!(field(&report, "schema_version"), &JsonValue::Integer(1));
+    assert_eq!(field(&report, "schema_version"), &JsonValue::Integer(2));
     assert!(project.0.join("custom/cases.json").is_file());
 }
 

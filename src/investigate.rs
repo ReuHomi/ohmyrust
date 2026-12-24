@@ -14,6 +14,8 @@ use crate::receipt::fnv1a_64_hex;
 
 pub(crate) const CASES_PATH: &str = ".ohmyrust/cases.json";
 pub(crate) const SCHEMA: JsonValue = JsonValue::Integer(1);
+// Version 2: the case ID includes the scope of in-file test findings.
+pub(crate) const CASES_SCHEMA: JsonValue = JsonValue::Integer(2);
 pub(crate) const DEFAULT_CONTEXT: usize = 2;
 const MAX_CONTEXT: usize = 50;
 const MAX_EXCERPT_CHARS: usize = 500;
@@ -397,7 +399,7 @@ impl InvestigationReport {
 
     pub(crate) fn envelope(&self, cases: Vec<JsonValue>) -> JsonValue {
         JsonValue::from_pairs(vec![
-            ("schema_version", SCHEMA),
+            ("schema_version", CASES_SCHEMA),
             ("status", text("ok")),
             ("exit_code", JsonValue::Integer(0)),
             ("cwd", text(self.audit.cwd.to_string_lossy())),
